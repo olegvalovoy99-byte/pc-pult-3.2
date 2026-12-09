@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -84,6 +85,11 @@ class RemoteService : Service() {
     private var durationMs = 0L
     private var lastOk = System.currentTimeMillis()
     private var pausedByCall = false
+    // Что последний раз отдали системе: от этого она сама двигает полосу на экране блокировки.
+    private var statePos = 0L
+    private var stateAt = 0L
+    private var statePlaying = false
+    private var stateActive = false
     private var telephonyCallback: Any? = null
     private var phoneListener: Any? = null
 
@@ -110,6 +116,7 @@ class RemoteService : Service() {
             override fun onStop() = command("pause")
             override fun onSeekTo(pos: Long) {
                 positionMs = pos
+                pushState(force = true)
                 bg { Servers.control(this@RemoteService, "seek", pos / 1000.0) }
             }
         })
@@ -200,16 +207,21 @@ class RemoteService : Service() {
         val newArtist = now.optString("artist")
         val newArtUrl = now.optString("art")
         val newPlaying = newActive && !now.optBoolean("paused", true)
-        val pos = (now.optDouble("t", 0.0) * 1000).toLong()
+        // Позиция снята сервером чуть раньше — добавляем, сколько с тех пор прошло, иначе полоса прыгает назад.
+        val age = (now.optDouble("server_time", 0.0) - now.optDouble("updated", 0.0)).coerceIn(0.0, 3.0)
+        val playingNow = newActive && !now.optBoolean("paused", true)
+        val pos = ((now.optDouble("t", 0.0) + if (playingNow) age else 0.0) * 1000).toLong()
         val dur = (now.optDouble("d", 0.0) * 1000).toLong()
         val vol = now.optJSONObject("volume")
 
-        if (newArtUrl != artUrl) {
+        val artChanged = newArtUrl != artUrl
+        if (artChanged) {
             artUrl = newArtUrl
             art = if (newArtUrl.isNotBlank()) downloadBitmap(newArtUrl) else null
         }
         main.post {
             val changed = newTitle != title || newArtist != artist || newPlaying != playing || newActive != active
+            val metaChanged = newTitle != title || newArtist != artist || artChanged || kotlin.math.abs(dur - durationMs) > 1500
             title = newTitle
             artist = newArtist
             playing = newPlaying
@@ -217,7 +229,8 @@ class RemoteService : Service() {
             positionMs = pos
             durationMs = dur
             if (vol != null) volumeProvider.currentVolume = vol.optInt("level", volumeProvider.currentVolume)
-            refreshSession()
+            if (metaChanged) pushMeta()
+            pushState(force = changed || metaChanged)
             if (changed) {
                 updateNotification()
                 PultWidget.update(this, title, artist, playing, connected = true)
@@ -239,12 +252,32 @@ class RemoteService : Service() {
     }
 
     private fun refreshSession() {
+        pushMeta()
+        pushState(force = true)
+    }
+
+    private fun pushMeta() {
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title.ifBlank { "ПК Пульт" })
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
         art?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         session.setMetadata(meta.build())
+    }
+
+    /**
+     * Позицию отдаём системе, только если она заметно разошлась с тем, что система насчитала сама.
+     * Иначе экран блокировки каждые полторы секунды дёргает полосу назад.
+     */
+    private fun pushState(force: Boolean) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val expected = statePos + if (statePlaying) nowMs - stateAt else 0L
+        val drift = kotlin.math.abs(expected - positionMs)
+        if (!force && playing == statePlaying && active == stateActive && drift < 2500) return
+        statePos = positionMs
+        stateAt = nowMs
+        statePlaying = playing
+        stateActive = active
         val actions = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SEEK_TO
@@ -256,7 +289,7 @@ class RemoteService : Service() {
         session.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(state, positionMs, if (playing) 1f else 0f)
+                .setState(state, positionMs, if (playing) 1f else 0f, nowMs)
                 .build()
         )
     }
