@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var pageReady = false
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        // Разрешение на звонки нужно сервису при старте — перезапустим его.
+        // Разрешили уведомления — перезапустим сервис, чтобы плеер появился в шторке.
         if (pageReady) {
             RemoteService.stop(this)
             RemoteService.start(this)
@@ -75,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        // Сервер могли обновить — страница пульта всегда берётся заново, без старого кеша.
+        webView.clearCache(true)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -177,15 +179,11 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putBoolean("asked_permissions", true).apply()
         val wanted = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
-        wanted.add(Manifest.permission.READ_PHONE_STATE)
         val missing = wanted.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) return
         AlertDialog.Builder(this)
-            .setTitle("Пара разрешений")
-            .setMessage(
-                "• Уведомления — чтобы управлять музыкой из шторки и с экрана блокировки.\n\n" +
-                    "• Звонки — чтобы ставить музыку на компе на паузу, когда тебе звонят. Номера и разговоры приложение не видит."
-            )
+            .setTitle("Уведомления")
+            .setMessage("Разреши уведомления — тогда музыкой на компе можно управлять из шторки и с экрана блокировки.")
             .setPositiveButton("Ок") { _, _ -> permissionLauncher.launch(missing.toTypedArray()) }
             .setNegativeButton("Не надо", null)
             .show()
@@ -193,25 +191,49 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ поиск компов
 
+    private var searchDialog: AlertDialog? = null
+    private var searchCancelled = false
+
+    /** Пульт открыт и виден (не закрыт заглушкой «Ищу…» / «Не могу достучаться»). */
+    private fun pageVisible() = pageReady && !loadFailed && overlay.visibility != View.VISIBLE
+
+    /**
+     * Поиск компов в сети.
+     * Если пульт уже открыт — ищем в маленьком окошке поверх него, страницу не закрываем.
+     * «Отмена» в любой момент возвращает туда, где был, и поиск сам заново не начинается.
+     */
     private fun startSearch(showPicker: Boolean = false) {
         if (searching) return
         searching = true
-        showStatus("Ищу ПК в сети…", "Это займёт несколько секунд", busy = true)
+        searchCancelled = false
+        if (pageVisible()) {
+            searchDialog = AlertDialog.Builder(this)
+                .setTitle("Ищу компы в сети…")
+                .setMessage("Пара секунд")
+                .setNegativeButton("Отмена") { _, _ -> searchCancelled = true }
+                .setOnCancelListener { searchCancelled = true }
+                .show()
+        } else {
+            showStatus("Ищу ПК в сети…", "Пара секунд", busy = true)
+        }
         val preferred = server
         Thread {
             val alive = if (preferred != null && !showPicker) Servers.ping(preferred) else null
             val found = if (alive != null) listOf(alive) else Servers.discover()
             runOnUiThread {
                 searching = false
+                searchDialog?.dismiss()
+                searchDialog = null
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 for (pc in found) Servers.add(this, pc)
+                if (searchCancelled) {
+                    restoreAfterSearch()
+                    return@runOnUiThread
+                }
                 when {
-                    found.isEmpty() -> showStatus(
-                        "ПК не найден",
-                        "Запусти пульт на компе и проверь, что телефон в том же Wi-Fi.\n" +
-                            "Если Windows спрашивала про брандмауэр — нужно разрешить доступ для частных сетей.",
-                        busy = false
-                    )
+                    found.isEmpty() && pageVisible() ->
+                        Toast.makeText(this, "Компов с пультом в этой сети не нашлось", Toast.LENGTH_LONG).show()
+                    found.isEmpty() -> showNotFound()
                     found.size == 1 && !showPicker -> selectPc(found[0])
                     else -> pickPc(found)
                 }
@@ -219,7 +241,32 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun showNotFound() {
+        showStatus(
+            "ПК не найден",
+            "Запусти пульт на компе и проверь, что телефон в том же Wi-Fi.\n" +
+                "Если Windows спрашивала про брандмауэр — нужно разрешить доступ для частных сетей.",
+            busy = false
+        )
+    }
+
+    /** После «Отмены»: пульт был открыт — просто остаёмся в нём, иначе — экран с кнопками (без крутилки). */
+    private fun restoreAfterSearch() {
+        if (pageVisible()) return
+        if (pageReady && !loadFailed) {
+            hideStatus()
+            return
+        }
+        showStatus(
+            if (server == null) "ПК не выбран" else "Не подключено",
+            "Выбери комп из списка, найди его в сети или введи адрес вручную.",
+            busy = false
+        )
+    }
+
     private fun selectPc(pc: Pc) {
+        // Тот же комп и пульт уже открыт — ничего не перезагружаем.
+        if (pc.url == server && pageVisible()) return
         val changed = pc.url != server
         Servers.setCurrent(this, pc.url)
         if (changed && pageReady) {
@@ -248,7 +295,8 @@ class MainActivity : AppCompatActivity() {
                     else -> askAddress()
                 }
             }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton("Отмена") { _, _ -> restoreAfterSearch() }
+            .setOnCancelListener { restoreAfterSearch() }
             .show()
     }
 

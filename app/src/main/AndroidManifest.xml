@@ -9,8 +9,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- нужно Android 14 для сервиса типа «подключённое устройство» -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <!-- пауза на время звонка: только состояние звонка, без номеров -->
-    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
     <application
         android:allowBackup="true"

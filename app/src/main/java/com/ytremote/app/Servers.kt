@@ -100,6 +100,15 @@ object Servers {
     // ------------------------------------------------------------------ HTTP
 
     /** GET (json == null) или POST с JSON. null — нет связи или ошибка. */
+    /** Открыть соединение с компом (с токеном). Нужен для пуша: читаем ответ по мере прихода. */
+    fun open(ctx: Context, server: String, path: String, timeoutMs: Int = 4000, readTimeoutMs: Int = timeoutMs): HttpURLConnection {
+        val conn = URL(server + path).openConnection() as HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = readTimeoutMs
+        token(ctx, server)?.let { conn.setRequestProperty("X-Pult-Token", it) }
+        return conn
+    }
+
     fun request(ctx: Context, server: String, path: String, json: JSONObject? = null, timeoutMs: Int = 4000): JSONObject? {
         return try {
             val conn = URL(server + path).openConnection() as HttpURLConnection
@@ -146,8 +155,8 @@ object Servers {
 
     fun ping(base: String): Pc? = try {
         val conn = URL("$base/api/ping").openConnection() as HttpURLConnection
-        conn.connectTimeout = 700
-        conn.readTimeout = 1500
+        conn.connectTimeout = 450
+        conn.readTimeout = 1200
         try {
             if (conn.responseCode != 200) {
                 null
@@ -167,7 +176,7 @@ object Servers {
         val hosts = localSubnetHosts()
         if (hosts.isEmpty()) return emptyList()
         val found = ConcurrentHashMap<String, Pc>()
-        val pool = Executors.newFixedThreadPool(48)
+        val pool = Executors.newFixedThreadPool(64)
         try {
             for (host in hosts) {
                 pool.execute {
@@ -176,7 +185,7 @@ object Servers {
                 }
             }
             pool.shutdown()
-            pool.awaitTermination(25, TimeUnit.SECONDS)
+            pool.awaitTermination(12, TimeUnit.SECONDS)
         } finally {
             pool.shutdownNow()
         }
