@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -59,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttons: LinearLayout
 
     private var pendingShare: String? = null
+    private var pendingOpen: String? = null   // путь со ссылки на пульт (QR-код): "/?pin=1234"
     private var inFlightShare: String? = null
     private var loadFailed = false
     private var searching = false
@@ -90,7 +92,10 @@ class MainActivity : AppCompatActivity() {
 
         // Если приложение подняли из «недавних» или пересоздали — старую ссылку второй раз не шлём.
         val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
-        if (savedInstanceState == null && !fromHistory) pendingShare = extractShared(intent)
+        if (savedInstanceState == null && !fromHistory) {
+            pendingOpen = extractOpen(intent)
+            if (pendingOpen == null) pendingShare = extractShared(intent)
+        }
 
         showStatus("Подключаюсь к ПК…", Servers.currentPc(this)?.name ?: "", busy = true)
         connect()
@@ -99,6 +104,17 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val open = extractOpen(intent)
+        if (open != null) {
+            pendingOpen = open
+            if (pageReady) {
+                RemoteService.stop(this)
+                pageReady = false
+            }
+            showStatus("Подключаюсь к ПК…", Servers.currentPc(this)?.name ?: "", busy = true)
+            connect(forceReload = true)
+            return
+        }
         val shared = extractShared(intent) ?: return
         pendingShare = shared
         connect()
@@ -137,6 +153,13 @@ class MainActivity : AppCompatActivity() {
         val base = server
         if (base == null) {
             startSearch()
+            return
+        }
+        val open = pendingOpen
+        if (open != null) {
+            pendingOpen = null
+            webView.loadUrl(base + open)
+            armLoadTimeout()
             return
         }
         val share = pendingShare
@@ -365,6 +388,24 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ «Поделиться»
 
+    /**
+     * Открыли ссылку на пульт: QR-код камерой (http://192.168.…:5000/?pin=…) или кнопка
+     * «Открыть в приложении» на странице в браузере (pkpult://…). Этот комп становится текущим.
+     * Возвращает путь, который открыть на нём, или null, если это не такая ссылка.
+     */
+    private fun extractOpen(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        if (data.scheme != "http" && data.scheme != "pkpult") return null
+        val host = data.host ?: return null
+        val port = if (data.port > 0) data.port else 5000
+        val base = "http://$host:$port"
+        if (Servers.list(this).none { it.url == base }) Servers.add(this, Pc(base, host))
+        Servers.setCurrent(this, base)
+        val query = data.encodedQuery
+        return if (query.isNullOrEmpty()) "/" else "/?$query"
+    }
+
     private fun extractShared(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) return null
         val raw = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -465,6 +506,12 @@ class MainActivity : AppCompatActivity() {
                         loadFailed = true
                         onPageFailed()
                     }
+                }
+
+                // Движок страницы упал (например, телефону не хватило памяти) — без этого был бы белый экран.
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    recreate()
+                    return true
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {

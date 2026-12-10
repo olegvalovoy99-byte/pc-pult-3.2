@@ -9,9 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -121,6 +118,9 @@ class RemoteService : Service() {
             override fun onSkipToNext() = command("next")
             override fun onSkipToPrevious() = command("prev")
             override fun onStop() = command("pause")
+            // Кнопки наушников пульт не перехватывает (решили убрать): они остаются телефону.
+            // Шторка и экран блокировки работают через onPlay/onPause/… выше.
+            override fun onMediaButtonEvent(mediaButtonEvent: Intent?): Boolean = false
             override fun onSeekTo(pos: Long) {
                 positionMs = pos
                 pushState(force = true)
@@ -142,7 +142,7 @@ class RemoteService : Service() {
         }
         session.setPlaybackToRemote(volumeProvider)
         @Suppress("DEPRECATION")
-        session.setFlags(MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS)
+        session.setFlags(MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS)
         session.isActive = true
     }
 
@@ -165,7 +165,6 @@ class RemoteService : Service() {
         main.removeCallbacks(pollTask)
         main.post(pollTask)
         startStream()
-        primeMediaButtons(force = intent?.action == ACTION_START)
         return START_NOT_STICKY
     }
 
@@ -333,7 +332,6 @@ class RemoteService : Service() {
             if (metaChanged) pushMeta()
             pushState(force = changed || metaChanged)
             if (changed) {
-                if (playing) primeMediaButtons()
                 updateNotification()
                 PultWidget.update(this, title, artist, playing, connected = true)
             }
@@ -455,51 +453,6 @@ class RemoteService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, buildNotification())
         } catch (e: Exception) {
-        }
-    }
-
-    // ------------------------------------------------------------------ кнопки наушников
-
-    private var lastPrime = 0L
-
-    /**
-     * Android отдаёт кнопки наушников (проводных и Bluetooth) тому приложению, которое последним
-     * само воспроизводило звук. Пульт звук не играет — музыка-то на компе, — поэтому кнопки уходили
-     * в другой плеер. Чтобы они доставались пульту, проигрываем четверть секунды тишины.
-     * Не чаще раза в минуту; другим приложениям это не мешает.
-     */
-    private fun primeMediaButtons(force: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastPrime < 60_000) return
-        lastPrime = now
-        bg {
-            try {
-                val rate = 8000
-                val silence = ShortArray(rate / 4)
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(rate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .setBufferSizeInBytes(silence.size * 2)
-                    .build()
-                track.write(silence, 0, silence.size)
-                track.play()
-                Thread.sleep(400)
-                track.stop()
-                track.release()
-            } catch (e: Exception) {
-            }
         }
     }
 }
