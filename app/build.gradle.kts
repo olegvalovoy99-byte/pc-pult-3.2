@@ -11,8 +11,8 @@ android {
         applicationId = "com.ytremote.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.8"
+        versionCode = 9
+        versionName = "3.9"
     }
 
     buildTypes {

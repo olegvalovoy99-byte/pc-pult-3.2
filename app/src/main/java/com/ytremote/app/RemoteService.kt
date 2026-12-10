@@ -312,7 +312,12 @@ class RemoteService : Service() {
         val artChanged = newArtUrl != artUrl
         if (artChanged) {
             artUrl = newArtUrl
-            art = if (newArtUrl.isNotBlank()) downloadBitmap(newArtUrl) else null
+            // Обложка локального файла приходит адресом на самом компе ("/local/art/…") — с токеном.
+            art = when {
+                newArtUrl.startsWith("/") -> Servers.current(this)?.let { downloadBitmap(it + newArtUrl, it) }
+                newArtUrl.isNotBlank() -> downloadBitmap(newArtUrl)
+                else -> null
+            }
         }
         main.post {
             val changed = newTitle != title || newArtist != artist || newPlaying != playing || newActive != active
@@ -335,8 +340,9 @@ class RemoteService : Service() {
         }
     }
 
-    private fun downloadBitmap(url: String): Bitmap? = try {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    private fun downloadBitmap(url: String, server: String? = null): Bitmap? = try {
+        val conn = if (server != null) Servers.open(this, server, url.removePrefix(server))
+                   else URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 4000
         conn.readTimeout = 6000
         try {

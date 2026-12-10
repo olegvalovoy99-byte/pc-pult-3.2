@@ -25,6 +25,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -45,6 +46,9 @@ import androidx.core.content.ContextCompat
  * Обёртка над страницей пульта с компа + нативные штуки:
  * несколько компов, поиск в сети, качелька громкости, вибрация, сервис для шторки и виджета.
  */
+/** Сколько ждём ответа компа, прежде чем показать «Не могу достучаться». */
+private const val LOAD_TIMEOUT_MS = 12000L
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
@@ -140,9 +144,28 @@ class MainActivity : AppCompatActivity() {
             pendingShare = null
             inFlightShare = share
             webView.loadUrl("$base/?url=" + Uri.encode(share))
+            armLoadTimeout()
         } else if (forceReload || loadFailed || webView.url?.startsWith(base) != true) {
             webView.loadUrl(base)
+            armLoadTimeout()
         }
+    }
+
+    // Комп не ответил за 12 секунд (сменился адрес, брандмауэр молча режет подключения) —
+    // не висим с белым экраном, а считаем, что не достучались: дальше поиск компа в сети.
+    private val loadTimeout = Runnable {
+        webView.stopLoading()
+        loadFailed = true
+        onPageFailed()
+    }
+
+    private fun armLoadTimeout() {
+        webView.removeCallbacks(loadTimeout)
+        webView.postDelayed(loadTimeout, LOAD_TIMEOUT_MS)
+    }
+
+    private fun disarmLoadTimeout() {
+        webView.removeCallbacks(loadTimeout)
     }
 
     private fun onPageOk() {
@@ -166,7 +189,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             showStatus(
                 "Не могу достучаться до ПК",
-                "Проверь, что на компе запущен пульт (значок в трее), а телефон в том же Wi-Fi." +
+                "Проверь, что на компе запущен пульт (значок в трее), а телефон в том же Wi-Fi. " +
+                    "Если комп перезагружали — в Windows у сети должен быть тип «Частная»." +
                     (Servers.currentPc(this)?.let { "\n\n${it.name}: ${it.url.removePrefix("http://")}" } ?: ""),
                 busy = false
             )
@@ -428,16 +452,35 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    if (request.isForMainFrame) {
+                    if (request.isForMainFrame && !loadFailed) {
+                        disarmLoadTimeout()
+                        loadFailed = true
+                        onPageFailed()
+                    }
+                }
+
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (request.isForMainFrame && response.statusCode >= 400 && !loadFailed) {
+                        disarmLoadTimeout()
                         loadFailed = true
                         onPageFailed()
                     }
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
-                    if (!loadFailed && url != null && !url.startsWith("about:")) {
-                        CookieManager.getInstance().flush()
-                        onPageOk()
+                    if (loadFailed || url == null || url.startsWith("about:")) return
+                    disarmLoadTimeout()
+                    // Проверяем, что открылся именно пульт: по старому адресу мог ответить чужой сервер
+                    // (после перезагрузки роутер выдал адрес компа другому устройству) — тогда был бы белый экран.
+                    view.evaluateJavascript("document.getElementById('screen-main') ? 'pult' : 'other'") { res ->
+                        if (loadFailed) return@evaluateJavascript
+                        if (res != null && res.contains("pult")) {
+                            CookieManager.getInstance().flush()
+                            onPageOk()
+                        } else {
+                            loadFailed = true
+                            onPageFailed()
+                        }
                     }
                 }
             }
