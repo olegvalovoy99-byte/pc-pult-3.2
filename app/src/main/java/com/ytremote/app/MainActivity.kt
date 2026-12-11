@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLog.init(this)
+        clearWebViewGpuCache()
         buildUi()
         // Сервер могли обновить — страница пульта всегда берётся заново, без старого кеша.
         webView.clearCache(true)
@@ -189,6 +191,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun disarmLoadTimeout() {
         webView.removeCallbacks(loadTimeout)
+    }
+
+    /**
+     * Кеш видеокарты движка страниц (WebView). Если он испортится, пульт работает, но рисуется
+     * белым экраном, и помогает только «Очистить данные». Удаляем его при каждом запуске
+     * (до создания WebView) — движок спокойно соберёт заново, вход и настройки не трогаются.
+     */
+    private fun clearWebViewGpuCache() {
+        try {
+            val base = java.io.File(applicationInfo.dataDir, "app_webview")
+            listOf("Default/GPUCache", "GPUCache", "Default/ShaderCache", "ShaderCache", "Default/GrShaderCache", "GrShaderCache")
+                .forEach { java.io.File(base, it).deleteRecursively() }
+        } catch (e: Exception) {
+        }
     }
 
     private fun onPageOk() {
@@ -451,6 +467,46 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { RemoteService.start(this@MainActivity) }
         }
 
+        // ---- тест-сборка (в обычной сборке ничего не делают)
+        @JavascriptInterface
+        fun debugInfo(): String = if (DebugLog.enabled) DebugLog.snapshot(this@MainActivity).toString() else ""
+
+        @JavascriptInterface
+        fun debugLog(text: String?) {
+            if (DebugLog.enabled && !text.isNullOrBlank()) DebugLog.write(this@MainActivity, text)
+        }
+
+        @JavascriptInterface
+        fun shareLog() {
+            if (!DebugLog.enabled) return
+            DebugLog.write(this@MainActivity, "SHARE " + DebugLog.snapshot(this@MainActivity))
+            val text = DebugLog.tail(this@MainActivity)
+            runOnUiThread {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "ПК Пульт TEST — лог")
+                    .putExtra(Intent.EXTRA_TEXT, text)
+                startActivity(Intent.createChooser(send, "Отправить лог"))
+            }
+        }
+
+        @JavascriptInterface
+        fun iconPack(): String = IconPacks.current(this@MainActivity)
+
+        @JavascriptInterface
+        fun setIconPack(id: String) {
+            runOnUiThread {
+                if (IconPacks.apply(this@MainActivity, id)) {
+                    // значок в шторке — из нового пака
+                    if (pageReady) {
+                        RemoteService.stop(this@MainActivity)
+                        RemoteService.start(this@MainActivity)
+                    }
+                } else {
+                    Toast.makeText(this@MainActivity, "Не получилось сменить иконку", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         @JavascriptInterface
         fun deviceName(): String = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).trim()
     }
@@ -510,12 +566,14 @@ class MainActivity : AppCompatActivity() {
 
                 // Движок страницы упал (например, телефону не хватило памяти) — без этого был бы белый экран.
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    DebugLog.write(this@MainActivity, "RENDER_GONE crash=" + detail.didCrash())
                     recreate()
                     return true
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (loadFailed || url == null || url.startsWith("about:")) return
+                    DebugLog.count("page_load")
                     disarmLoadTimeout()
                     // Проверяем, что открылся именно пульт: по старому адресу мог ответить чужой сервер
                     // (после перезагрузки роутер выдал адрес компа другому устройству) — тогда был бы белый экран.

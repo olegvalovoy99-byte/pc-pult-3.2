@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- true только в тест-сборке «ПК Пульт TEST»: журнал батареи и нагрузки (DebugLog) -->
+    <bool name="debug_build">false</bool>
+</resources>

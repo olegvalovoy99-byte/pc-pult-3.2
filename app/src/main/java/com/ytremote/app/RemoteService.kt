@@ -109,6 +109,7 @@ class RemoteService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DebugLog.init(this)
         running = true
         createChannel()
         session = MediaSessionCompat(this, "PultSession")
@@ -198,16 +199,23 @@ class RemoteService : Service() {
 
     // ------------------------------------------------------------------ опрос компа
 
+    private val polling = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private val pollTask = object : Runnable {
         override fun run() {
             // Пока пуш на связи (пинг раз в 15 с), опрашивать не нужно.
-            if (SystemClock.elapsedRealtime() - streamAlive > STREAM_STALE_MS) bg { poll() }
+            // Новый опрос не ставим в очередь, пока не вернулся предыдущий: иначе, пока ПК выключен,
+            // запросы копились и после его включения уходили пачкой по 20 штук.
+            if (SystemClock.elapsedRealtime() - streamAlive > STREAM_STALE_MS && polling.compareAndSet(false, true)) {
+                try { io.execute { try { poll() } finally { polling.set(false) } } } catch (e: Exception) { polling.set(false) }
+            }
             main.postDelayed(this, POLL_MS)
         }
     }
 
     private fun poll() {
         val server = Servers.current(this) ?: return
+        DebugLog.count("poll")
         val now = Servers.request(this, server, "/api/now", timeoutMs = 3000)
         if (now == null || now.optInt("_code") != 200) {
             if (System.currentTimeMillis() - lastOk > GIVE_UP_MS) main.post { stopSelf() }
@@ -253,6 +261,7 @@ class RemoteService : Service() {
                                     try {
                                         val obj = JSONObject(data.toString())
                                         obj.put("_code", 200)
+                                        DebugLog.count("push")
                                         bg { handleNow(obj) }
                                     } catch (e: Exception) {
                                     }
@@ -295,6 +304,7 @@ class RemoteService : Service() {
 
     private fun handleNow(now: JSONObject) {
         lastOk = System.currentTimeMillis()
+        DebugLog.count("state")
         val newActive = now.optBoolean("active")
         val newTitle = now.optString("title")
         val newArtist = now.optString("artist")
@@ -339,6 +349,7 @@ class RemoteService : Service() {
     }
 
     private fun downloadBitmap(url: String, server: String? = null): Bitmap? = try {
+        DebugLog.count("cover")
         val conn = if (server != null) Servers.open(this, server, url.removePrefix(server))
                    else URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 4000
@@ -421,7 +432,7 @@ class RemoteService : Service() {
         val stop = Intent(this, RemoteService::class.java).setAction(ACTION_STOP)
         val pc = Servers.currentPc(this)?.name ?: "ПК"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat)
+            .setSmallIcon(IconPacks.statIcon(this))
             .setContentTitle(title.ifBlank { "ПК Пульт" })
             .setContentText(if (artist.isNotBlank()) artist else "Подключено к $pc")
             .setSubText(pc)
@@ -449,6 +460,7 @@ class RemoteService : Service() {
     }
 
     private fun updateNotification() {
+        DebugLog.count("notify")
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, buildNotification())

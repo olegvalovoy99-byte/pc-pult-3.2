@@ -12,8 +12,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_launcher"
-        android:roundIcon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher_sonic"
+        android:roundIcon="@mipmap/ic_launcher_sonic"
         android:label="ПК Пульт"
         android:theme="@style/Theme.AppCompat.NoActionBar"
         android:usesCleartextTraffic="true">
@@ -23,11 +23,6 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
             <!-- QR-код пульта (http://адрес-компа:5000/…) и кнопка «Открыть в приложении» на странице в браузере -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -48,6 +43,47 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Иконка на рабочем столе: включён ровно один из этих ярлыков (выбор пака в ⚙ пульта). -->
+        <activity-alias
+            android:name=".IconSonic"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_sonic"
+            android:roundIcon="@mipmap/ic_launcher_sonic"
+            android:label="ПК Пульт"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconDial"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_dial"
+            android:roundIcon="@mipmap/ic_launcher_dial"
+            android:label="ПК Пульт"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconWave"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_wave"
+            android:roundIcon="@mipmap/ic_launcher_wave"
+            android:label="ПК Пульт"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".RemoteService"
